@@ -15,7 +15,7 @@ namespace ZAShinyWarper.Hunting
         ];
         public List<ushort>? SpeciesList { get; set; } = null;
         public byte SizeMinimum { get; set; } = 0;
-        public byte SizeMaximum { get; set; } = 0;
+        public byte SizeMaximum { get; set; } = 255;
 
         public bool IsAlpha { get; set; }
 

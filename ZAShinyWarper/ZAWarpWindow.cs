@@ -21,6 +21,8 @@ namespace ZAShinyWarper
         private readonly CancellationTokenSource _globalCts = new();
         private CancellationToken GlobalToken => _globalCts.Token;
         private CancellationTokenSource? _monitoringCts = null;
+        private bool _isShuttingDown;
+        private bool _shutdownComplete;
 
         private ConnectionWrapper ConnectionWrapper = default!;
         private static readonly Lock ConnectionLock = new();
@@ -33,6 +35,7 @@ namespace ZAShinyWarper
         private static readonly HttpClient httpClient = new();
         private readonly WarpProgressForm warpProgress = new();
         private ContextMenuStrip? shinyContextMenu;
+        private ContextMenuStrip? coordsContextMenu;
 
         private readonly List<string> filterSpecies = [];
         private readonly Dictionary<string, bool> speciesCheckStates = [];
@@ -56,7 +59,7 @@ namespace ZAShinyWarper
             SpriteName.AllowShinySprite = true;
             StashList = [StashedShiny1, StashedShiny2, StashedShiny3, StashedShiny4, StashedShiny5, StashedShiny6, StashedShiny7, StashedShiny8, StashedShiny9, StashedShiny10];
 
-            LoadConfig();
+            LoadConfigFromDisk();
             ConnectionConfig = new()
             {
                 IP = programConfig.IPAddress,
@@ -105,12 +108,13 @@ namespace ZAShinyWarper
                 _monitoringCts?.Cancel();
 
                 // Dispose managed resources
-                httpClient?.Dispose();
                 warpProgress?.Dispose();
                 shinyContextMenu?.Dispose();
+                coordsContextMenu?.Dispose();
                 _monitoringCts?.Dispose();
                 _globalCts?.Dispose();
                 shinyHunter?.Dispose();
+                ConnectionWrapper?.Dispose();
 
                 // Designer-managed components
                 components?.Dispose();
@@ -120,15 +124,19 @@ namespace ZAShinyWarper
 
         private async void OnFormClosing(object? sender, FormClosingEventArgs e)
         {
-            // Cancel ongoing operations
-            _globalCts?.Cancel();
-            _monitoringCts?.Cancel();
+            warping = false;
+            monitoring = false;
 
             // Save Configurations
             SaveConfig();
 
-            // Clean up bot connection
-            await CleanUpBotAsync();
+            // Clean up bot connection before cancelling global token
+            using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await CleanUpBotAsync(shutdownCts.Token);
+
+            // Cancel ongoing operations
+            _monitoringCts?.Cancel();
+            _globalCts?.Cancel();
         }
 
         private void LoadDefaults(object sender, EventArgs e)
@@ -182,15 +190,15 @@ namespace ZAShinyWarper
 
             if (configExists)
             {
-                LoadConfig();
+                ApplyConfigToUI();
                 UpdateUI();
             }
             else
             {
                 // Set defaults for new users
                 cBWhenShinyFound.SelectedIndex = 0;
-                cBForcedWeather.SelectedIndex = 8;
-                cBForcedTimeOfDay.SelectedIndex = 4;
+                cBForcedWeather.SelectedItem = Weather.None;
+                cBForcedTimeOfDay.SelectedItem = TimeOfDay.None;
                 cBSpecies.SetItemChecked(0, true);
 
                 foreach (var cb in CBIVs)
@@ -284,13 +292,14 @@ namespace ZAShinyWarper
 
                                     btnConnect.Enabled = false;
                                 });
+                                ConnectionWrapper?.Dispose();
                                 ConnectionWrapper = new(ConnectionConfig);
                                 await ConnectionWrapper.Connect(GlobalToken);
                                 Invoke(() => btnConnect.Enabled = true);
                                 shinyHunter.Initialize(ConnectionWrapper);
                                 await shinyHunter.LoadStashedShinies(GlobalToken);
                                 DisplayStashedShinies();
-                                DisplayStashedMessageBox(true);
+                                DisplayStashedMessageBox(ConnectionWrapper.IsWifi);
                                 SetUIEnableState(true);
                                 await CleanUpBotAsync();
                             }
@@ -317,7 +326,7 @@ namespace ZAShinyWarper
         {
             Invoke(() =>
             {
-                var form = new Form
+                using var form = new Form
                 {
                     Text = "Connected",
                     Width = 250,
@@ -329,10 +338,13 @@ namespace ZAShinyWarper
                     ControlBox = false
                 };
 
+                using var headerFont = new Font("Segoe UI", 12);
+                using var countFont = new Font("Segoe UI", 10);
+
                 var headerLabel = new Label
                 {
                     Text = $"SysBot Connected\r\n({(wifi ? "Network" : "USB")})",
-                    Font = new Font("Segoe UI", 12),
+                    Font = headerFont,
                     TextAlign = ContentAlignment.MiddleCenter,
                     Dock = DockStyle.Top,
                     Height = 65,
@@ -342,7 +354,7 @@ namespace ZAShinyWarper
                 var countLabel = new Label
                 {
                     Text = $"{(count == 0 ? "No Shinies found in your stash." : $"{count} Shin{(count == 1 ? "y" : "ies")} found in your stash!")}",
-                    Font = new Font("Segoe UI", 10),
+                    Font = countFont,
                     TextAlign = ContentAlignment.MiddleCenter,
                     Dock = DockStyle.Fill
                 };
@@ -366,41 +378,58 @@ namespace ZAShinyWarper
 
         private async void OnClickScreenOn(object sender, EventArgs e)
         {
-            await ConnectionWrapper.ToggleScreen(true, GlobalToken).ConfigureAwait(false);
+            if (ConnectionWrapper is not { Connected: true })
+                return;
+
+            try
+            {
+                await ConnectionWrapper.ToggleScreen(true, GlobalToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Error turning screen on: {ex.Message}");
+            }
         }
 
         private async void OnClickScreenOff(object sender, EventArgs e)
         {
-            await ConnectionWrapper.ToggleScreen(false, GlobalToken).ConfigureAwait(false);
+            if (ConnectionWrapper is not { Connected: true })
+                return;
+
+            try
+            {
+                await ConnectionWrapper.ToggleScreen(false, GlobalToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Error turning screen off: {ex.Message}");
+            }
         }
 
-        private async void OnClickForwards(object sender, EventArgs e)
+        private async Task MovePlayerSafeAsync(float dx, float dy, float dz)
         {
-            int distance = 0;
-            Invoke(() => distance = (int)nUDDistance.Value);
-            await ConnectionWrapper.MovePlayer(0, 1, 0, distance, GlobalToken);
+            if (ConnectionWrapper is not { Connected: true })
+                return;
+
+            try
+            {
+                int distance = 0;
+                Invoke(() => distance = (int)nUDDistance.Value);
+                await ConnectionWrapper.MovePlayer(dx, dy, dz, distance, GlobalToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Error moving player: {ex.Message}");
+            }
         }
 
-        private async void OnClickBackwards(object sender, EventArgs e)
-        {
-            int distance = 0;
-            Invoke(() => distance = (int)nUDDistance.Value);
-            await ConnectionWrapper.MovePlayer(0, -1, 0, distance, GlobalToken);
-        }
+        private async void OnClickForwards(object sender, EventArgs e) => await MovePlayerSafeAsync(0, 0, 1);
 
-        private async void OnClickLeft(object sender, EventArgs e)
-        {
-            int distance = 0;
-            Invoke(() => distance = (int)nUDDistance.Value);
-            await ConnectionWrapper.MovePlayer(1, 0, 0, distance, GlobalToken);
-        }
+        private async void OnClickBackwards(object sender, EventArgs e) => await MovePlayerSafeAsync(0, 0, -1);
 
-        private async void OnClickRight(object sender, EventArgs e)
-        {
-            int distance = 0;
-            Invoke(() => distance = (int)nUDDistance.Value);
-            await ConnectionWrapper.MovePlayer(-1, 0, 0, distance, GlobalToken);
-        }
+        private async void OnClickLeft(object sender, EventArgs e) => await MovePlayerSafeAsync(1, 0, 0);
+
+        private async void OnClickRight(object sender, EventArgs e) => await MovePlayerSafeAsync(-1, 0, 0);
 
         private void OnClickMoveItemUp(object sender, EventArgs e)
         {
@@ -425,27 +454,35 @@ namespace ZAShinyWarper
             }
         }
 
-        private async void OnClickUp(object sender, EventArgs e)
-        {
-            int distance = 0;
-            Invoke(() => distance = (int)nUDDistance.Value);
-            await ConnectionWrapper.MovePlayer(0, 0, 1, distance, GlobalToken);
-        }
+        private async void OnClickUp(object sender, EventArgs e) => await MovePlayerSafeAsync(0, 1, 0);
 
         private async void OnClickSave(object sender, EventArgs e)
         {
-            var pos = await ConnectionWrapper.GetPlayerPositionAsync(GlobalToken).ConfigureAwait(false);
-            if (pos.X == 0 || pos.Z == 0)
+            if (ConnectionWrapper is not { Connected: true })
                 return;
 
-            positions.Add(pos);
-            SaveAllAndUpdateUI();
+            try
+            {
+                var pos = await ConnectionWrapper.GetPlayerPositionAsync(GlobalToken).ConfigureAwait(false);
+                if (pos.X == 0 && pos.Z == 0)
+                    return;
 
-            Invoke(() => lBCoords.SelectedIndex = lBCoords.Items.Count - 1);
+                positions.Add(pos);
+                SaveAllAndUpdateUI();
+
+                Invoke(() => lBCoords.SelectedIndex = lBCoords.Items.Count - 1);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Error saving position: {ex.Message}");
+            }
         }
 
         private async void OnClickRestore(object sender, EventArgs e)
         {
+            if (ConnectionWrapper is not { Connected: true })
+                return;
+
             Vector3? toSend = null;
             int selectedIndex = -1;
 
@@ -459,82 +496,64 @@ namespace ZAShinyWarper
             if (!toSend.HasValue)
                 return;
 
-            await TeleportPlayer(toSend.Value);
+            try
+            {
+                await TeleportPlayer(toSend.Value);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected during shutdown
+            }
+            catch (Exception ex)
+            {
+                BeginInvoke(() => MessageBox.Show($"Error warping to position: {ex.Message}"));
+            }
         }
 
-        private async Task TeleportPlayer(Vector3 toSend, bool spawner = false)
+        private async Task TeleportPlayer(Vector3 toSend, bool spawner = false, float maxDropBelowTarget = 0.25f)
         {
+            if (ConnectionWrapper is not { Connected: true })
+                return;
+
             warping = true;
             SetWarpingEnableState(false);
-            await ConnectionWrapper.SetPlayerPosition(toSend.X, toSend.Y, toSend.Z, GlobalToken);
             Invoke(() =>
             {
+                warpProgress.SetText("Warping...");
                 CenterFormOnParent(warpProgress);
                 warpProgress.Show();
             });
-            await Task.Delay(250);
 
-            for (int i = 0; i < 15; ++i)
+            try
             {
-                if (!warping)
+                var result = await ConnectionWrapper.WarpToPositionAsync(
+                    toSend,
+                    () => warping,
+                    GlobalToken,
+                    maxDropBelowTarget: maxDropBelowTarget,
+                    markSpawnAfterLanding: spawner,
+                    onStatus: status => Invoke(() => warpProgress.SetText(status)));
+
+                if (result == WarpResult.ConnectionLost)
                 {
-                    Invoke(() =>
-                    {
-                        warpProgress.Hide();
-                        warpProgress.SetText("Warping...");
-                    });
-                    SetWarpingEnableState(true);
-                    return;
+                    BeginInvoke(() => MessageBox.Show("Warp failed. Please check Switch Connection"));
                 }
-
-                if (spawner)
-                {
-                    await ConnectionWrapper.MarkSpawn(GlobalToken).ConfigureAwait(false);
-                    spawner = false;
-                }
-
-                int currentAttempt = i + 1;
-                var pos = await ConnectionWrapper.GetPlayerPositionAsync(GlobalToken).ConfigureAwait(false);
-
-                if (pos.X == 0 || pos.Z == 0)
-                {
-                    Invoke(() =>
-                    {
-                        warpProgress.Hide();
-                        warpProgress.SetText("Warping...");
-                    });
-                    warping = false;
-                    SetWarpingEnableState(true);
-                    Invoke(() => MessageBox.Show("Warp failed. Please check Switch Connection"));
-                    return;
-                }
-
-                if (Math.Abs(pos.Y - toSend.Y) <= 0.2f)
-                    break;
-
-                if (i == 0)
-                    await Task.Delay(4000);
-                else
-                    Invoke(() => warpProgress.SetText($"Reattempting to Warp ({currentAttempt}/15) Please wait."));
-
-                await ConnectionWrapper.SetPlayerPosition(toSend.X, toSend.Y, toSend.Z, GlobalToken);
-                await Task.Delay(1100).ConfigureAwait(false);
-
-                var position = await ConnectionWrapper.GetPlayerPositionAsync(GlobalToken).ConfigureAwait(false);
-                if (i == 14 && position.Y != toSend.Y)
+                else if (result == WarpResult.Failed)
                 {
                     Invoke(() => warpProgress.SetText("Warp failure. Please retry"));
-                    await Task.Delay(1000).ConfigureAwait(false);
+                    await Task.Delay(1000, GlobalToken).ConfigureAwait(false);
                 }
             }
-
-            Invoke(() =>
+            finally
             {
-                warpProgress.Hide();
-                warpProgress.SetText("Warping...");
-            });
-            warping = false;
-            SetWarpingEnableState(true);
+                Invoke(() =>
+                {
+                    warpProgress.Hide();
+                    warpProgress.SetText("Warping...");
+                });
+                warping = false;
+                SetWarpingEnableState(true);
+            }
         }
 
         private void OnClickExport(object sender, EventArgs e)
@@ -664,44 +683,36 @@ namespace ZAShinyWarper
 
         private async void OnClickRefresh(object sender, EventArgs e)
         {
+            if (ConnectionWrapper is not { Connected: true })
+            {
+                BeginInvoke(() => MessageBox.Show("Not connected to SysBot."));
+                return;
+            }
+
             if (sender == btnRefreshTime)
             {
-                if (ConnectionWrapper.Connected)
+                try
                 {
-                    try
-                    {
-                        TimeOfDay timeOfDay = TimeOfDay.Morning;
-                        Invoke(() => timeOfDay = (TimeOfDay)cBForcedTimeOfDay.SelectedItem!);
-                        await shinyHunter.SetTime(timeOfDay, GlobalToken, false);
-                    }
-                    catch
-                    {
-                        BeginInvoke(() => MessageBox.Show("Error Setting the time. Please check your connection to the Switch"));
-                    }
+                    TimeOfDay timeOfDay = TimeOfDay.Morning;
+                    Invoke(() => timeOfDay = (TimeOfDay)cBForcedTimeOfDay.SelectedItem!);
+                    await shinyHunter.SetTime(timeOfDay, GlobalToken, false);
                 }
-                else
+                catch
                 {
-                    BeginInvoke(() => MessageBox.Show("Not connected to SysBot."));
+                    BeginInvoke(() => MessageBox.Show("Error Setting the time. Please check your connection to the Switch"));
                 }
             }
             else if (sender == btnRefreshWeather)
             {
-                if (ConnectionWrapper.Connected)
+                try
                 {
-                    try
-                    {
-                        Weather weather = Weather.None;
-                        Invoke(() => weather = (Weather)cBForcedWeather.SelectedItem!);
-                        await shinyHunter.SetWeather(weather, GlobalToken, false);
-                    }
-                    catch
-                    {
-                        BeginInvoke(() => MessageBox.Show("Error Setting the weather. Please check your connection to the Switch"));
-                    }
+                    Weather weather = Weather.None;
+                    Invoke(() => weather = (Weather)cBForcedWeather.SelectedItem!);
+                    await shinyHunter.SetWeather(weather, GlobalToken, false);
                 }
-                else
+                catch
                 {
-                    BeginInvoke(() => MessageBox.Show("Not connected to SysBot."));
+                    BeginInvoke(() => MessageBox.Show("Error Setting the weather. Please check your connection to the Switch"));
                 }
             }
         }
@@ -735,13 +746,11 @@ namespace ZAShinyWarper
 
         private void OnClickResetFilters(object sender, EventArgs e)
         {
-            // Reset all filters to default
-            for (int i = 0; i < cBSpecies.Items.Count; i++)
-            {
-                cBSpecies.SetItemChecked(i, false);
-            }
-            cBSpecies.SetItemChecked(0, true);
+            // Reset species filter (clears search, updates dictionary & UI)
+            OnClickReset(sender, e);
 
+            // Reset Alpha (also re-enables and resets scale bounds)
+            cBIsAlpha.Checked = false;
 
             foreach (var cb in CBIVs)
             {
@@ -832,7 +841,18 @@ namespace ZAShinyWarper
             }
         }
 
-        private void LoadConfig()
+        private static void SetSafeSelectedIndex(ComboBox comboBox, int index, int fallbackIndex = 0)
+        {
+            if (index >= 0 && index < comboBox.Items.Count)
+                comboBox.SelectedIndex = index;
+            else if (fallbackIndex >= 0 && fallbackIndex < comboBox.Items.Count)
+                comboBox.SelectedIndex = fallbackIndex;
+        }
+
+        private static decimal ClampDecimal(decimal value, NumericUpDown control)
+            => Math.Clamp(value, control.Minimum, control.Maximum);
+
+        private void LoadConfigFromDisk()
         {
             try
             {
@@ -840,18 +860,27 @@ namespace ZAShinyWarper
                 {
                     if (File.Exists("positions.txt") || File.Exists("filter_config.txt"))
                         LegacyImport();
-                    else
-                        return;
+                    return;
                 }
 
                 var json = File.ReadAllText(Config);
                 var config = JsonSerializer.Deserialize<ProgramConfig>(json);
-
                 if (config == null)
                     return;
 
                 programConfig = config;
+                positions = programConfig.Positions ?? [];
+            }
+            catch
+            {
+                // If loading fails, just use defaults
+            }
+        }
 
+        private void ApplyConfigToUI()
+        {
+            try
+            {
                 // Clear all states first
                 foreach (var key in speciesCheckStates.Keys.ToList())
                 {
@@ -861,7 +890,7 @@ namespace ZAShinyWarper
                 // Load saved indices into dictionary
                 foreach (var idx in programConfig.SpeciesIndices)
                 {
-                    if (idx < filterSpecies.Count)
+                    if (idx >= 0 && idx < filterSpecies.Count)
                     {
                         speciesCheckStates[filterSpecies[idx]] = true;
                     }
@@ -874,27 +903,33 @@ namespace ZAShinyWarper
                     cBSpecies.SetItemChecked(i, speciesCheckStates.ContainsKey(item) && speciesCheckStates[item]);
                 }
 
-                positions = programConfig.Positions;
-                nUDDistance.Value = programConfig.WarpDistance;
-                cBWhenShinyFound.SelectedIndex = programConfig.WhenShinyFound;
-                cBForcedWeather.SelectedIndex = programConfig.ForcedWeather;
-                cBForcedTimeOfDay.SelectedIndex = programConfig.ForcedTimeOfDay;
-                nUDCheckTime.Value = programConfig.SpawnCheckTime;
-                nUDCamMove.Value = programConfig.CamMove;
-                nUDSaveFreq.Value = programConfig.SaveFreq;
-                cBIVHP.SelectedIndex = programConfig.IVHP;
-                cBIVAtk.SelectedIndex = programConfig.IVAtk;
-                cBIVDef.SelectedIndex = programConfig.IVDef;
-                cBIVSpA.SelectedIndex = programConfig.IVSpA;
-                cBIVSpD.SelectedIndex = programConfig.IVSpD;
-                cBIVSpe.SelectedIndex = programConfig.IVSpe;
-                nUDScaleMin.Value = programConfig.ScaleMin;
-                nUDScaleMax.Value = programConfig.ScaleMax;
+                positions = programConfig.Positions ?? [];
+                nUDDistance.Value = ClampDecimal(programConfig.WarpDistance, nUDDistance);
+                SetSafeSelectedIndex(cBWhenShinyFound, programConfig.WhenShinyFound, 0);
+                if (programConfig.ForcedWeather >= 0 && programConfig.ForcedWeather < cBForcedWeather.Items.Count)
+                    cBForcedWeather.SelectedIndex = programConfig.ForcedWeather;
+                else
+                    cBForcedWeather.SelectedItem = Weather.None;
+                if (programConfig.ForcedTimeOfDay >= 0 && programConfig.ForcedTimeOfDay < cBForcedTimeOfDay.Items.Count)
+                    cBForcedTimeOfDay.SelectedIndex = programConfig.ForcedTimeOfDay;
+                else
+                    cBForcedTimeOfDay.SelectedItem = TimeOfDay.None;
+                nUDCheckTime.Value = ClampDecimal(programConfig.SpawnCheckTime, nUDCheckTime);
+                nUDCamMove.Value = ClampDecimal(programConfig.CamMove, nUDCamMove);
+                nUDSaveFreq.Value = ClampDecimal(programConfig.SaveFreq, nUDSaveFreq);
+                SetSafeSelectedIndex(cBIVHP, programConfig.IVHP, 0);
+                SetSafeSelectedIndex(cBIVAtk, programConfig.IVAtk, 0);
+                SetSafeSelectedIndex(cBIVDef, programConfig.IVDef, 0);
+                SetSafeSelectedIndex(cBIVSpA, programConfig.IVSpA, 0);
+                SetSafeSelectedIndex(cBIVSpD, programConfig.IVSpD, 0);
+                SetSafeSelectedIndex(cBIVSpe, programConfig.IVSpe, 0);
+                nUDScaleMin.Value = ClampDecimal(programConfig.ScaleMin, nUDScaleMin);
+                nUDScaleMax.Value = ClampDecimal(programConfig.ScaleMax, nUDScaleMax);
                 cBIsAlpha.Checked = programConfig.IsAlpha;
             }
             catch
             {
-                // If loading fails, just use defaults
+                // If applying fails, keep defaults
             }
         }
 
@@ -968,15 +1003,16 @@ namespace ZAShinyWarper
             });
         }
 
-        private async Task CleanUpBotAsync()
+        private async Task CleanUpBotAsync(CancellationToken token = default)
         {
+            var effectiveToken = token == default ? GlobalToken : token;
             try
             {
                 shinyHunter.UnlockTime();
                 shinyHunter.UnlockWeather();
                 if (ConnectionWrapper != null && ConnectionWrapper.Connected)
                 {
-                    await ConnectionWrapper.OnClose(GlobalToken);
+                    await ConnectionWrapper.OnClose(effectiveToken);
                 }
             }
             catch (OperationCanceledException)
@@ -993,11 +1029,13 @@ namespace ZAShinyWarper
         {
             if (warping)
             {
-                ResetTimer();
                 warping = false;
-                SetFiltersEnableState(true);
-                Invoke(() => btnWarp.Text = "Start Warping");
-                await CleanUpBotAsync();
+                return;
+            }
+
+            if (ConnectionWrapper is not { Connected: true })
+            {
+                MessageBox.Show("Not connected to SysBot.");
                 return;
             }
 
@@ -1014,6 +1052,8 @@ namespace ZAShinyWarper
             int camSpeed = 0;
             ShinyFoundAction action = ShinyFoundAction.StopOnFound;
             int saveFrequency = 0;
+            TimeOfDay timeOfDay = TimeOfDay.Morning;
+            Weather weather = Weather.None;
 
             Invoke(() =>
             {
@@ -1021,108 +1061,102 @@ namespace ZAShinyWarper
                 camSpeed = (int)nUDCamMove.Value;
                 action = (ShinyFoundAction)cBWhenShinyFound.SelectedItem!;
                 saveFrequency = (int)nUDSaveFreq.Value;
+                timeOfDay = (TimeOfDay)cBForcedTimeOfDay.SelectedItem!;
+                weather = (Weather)cBForcedWeather.SelectedItem!;
             });
 
             currentWarps = 0;
-
             warping = true;
             matchingShinyFound = false;
             SetFiltersEnableState(false);
             Invoke(() => btnWarp.Text = "Warping. Click to end.");
 
-            // Set Time and Weather
-            TimeOfDay timeOfDay = TimeOfDay.Morning;
-            Weather weather = Weather.None;
-
-            Invoke(() =>
+            try
             {
-                timeOfDay = (TimeOfDay)cBForcedTimeOfDay.SelectedItem!;
-                weather = (Weather)cBForcedWeather.SelectedItem!;
-            });
+                // Rotate camera for spawns
+                if (camSpeed != 0)
+                    await ConnectionWrapper.SetRotation(camSpeed, GlobalToken);
 
-            // Rotate camera for spawns
-            if (camSpeed != 0)
-                await ConnectionWrapper.SetRotation(camSpeed, GlobalToken);
+                // Refresh stashed shinies
+                await shinyHunter.LoadStashedShinies(GlobalToken);
+                DisplayStashedShinies();
+                await shinyHunter.SetTime(timeOfDay, GlobalToken);
+                await shinyHunter.SetWeather(weather, GlobalToken);
 
-            // Refresh stashed shinies
-            await shinyHunter.LoadStashedShinies(GlobalToken);
-            DisplayStashedShinies();
-            await shinyHunter.SetTime(timeOfDay, GlobalToken);
-            await shinyHunter.SetWeather(weather, GlobalToken);
-
-            while (warping)
-            {
-                currentWarps++;
-                if (currentWarps % saveFrequency == 0)
-                    await ConnectionWrapper.SaveGame(GlobalToken).ConfigureAwait(false);
-
-                // Check shinies first as a new one may have spawned before we move
-                var newFound = await shinyHunter.LoadStashedShinies(GlobalToken);
-                var cacheIsFull = shinyHunter.StashedShinies.Count == 10;
-
-                if (newFound)
+                while (warping)
                 {
-                    DisplayStashedShinies();
-                    var newShinies = shinyHunter.DifferentShinies;
-                    foreach (var pk in newShinies)
+                    currentWarps++;
+                    if (saveFrequency > 0 && currentWarps % saveFrequency == 0)
+                        await ConnectionWrapper.SaveGame(GlobalToken).ConfigureAwait(false);
+
+                    // Check shinies first as a new one may have spawned before we move
+                    var newFound = await shinyHunter.LoadStashedShinies(GlobalToken);
+                    var cacheIsFull = shinyHunter.StashedShinies.Count == 10;
+
+                    if (newFound)
                     {
-                        var matchesFilter = filter.MatchesFilter(pk.PKM);
-
-                        if (matchesFilter)
+                        DisplayStashedShinies();
+                        var newShinies = shinyHunter.DifferentShinies;
+                        foreach (var pk in newShinies)
                         {
-                            matchingShinyFound = true;
-                        }
+                            var matchesFilter = filter.MatchesFilter(pk.PKM);
 
-                        var shouldStop = false;
-                        var shouldSendEmbed = true;
-                        var stopMessage = string.Empty;
-
-                        if (matchesFilter && action == ShinyFoundAction.StopOnFound) // Found what we wanted. Stop warping, go catch it
-                        {
-                            shouldStop = true;
-                            stopMessage = $"A Shiny {(pk.PKM.IsAlpha ? "Alpha " : "")}matching the filter has been found after {currentWarps} attempts!\r\nStopping warping.\r\n\r\n{pk}\r\n";
-                        }
-                        else if (matchesFilter && action == ShinyFoundAction.ClearAndContinue) // Found what we wanted, keep going
-                        {
-                            if (programConfig.NotifyOnMatch)
+                            if (matchesFilter)
                             {
-                                ShowShinyNotification(
-                                    $"We Found A Match after {currentWarps} attempts! Let's keep going to find more!\r\n\r\n{pk}\r\n",
-                                    "Found!"
-                                );
+                                matchingShinyFound = true;
                             }
-                        }
-                        else if (matchesFilter && cacheIsFull && action != ShinyFoundAction.StopOnFound) // Found what we wanted in this run and the cache is full
-                        {
-                            shouldStop = true;
-                            stopMessage = $"A Shiny {(pk.PKM.IsAlpha ? "Alpha " : "")}matching the filter has been found after {currentWarps} attempts and your stash is now full!\r\nStopping warping.\r\n\r\n{pk}\r\n";
-                        }
-                        else if (!matchesFilter && action == ShinyFoundAction.ClearAndContinue) // Does not match filter, clear it out
-                        {
-                            shouldSendEmbed = false;
-                            int index = shinyHunter.StashedShinies.IndexOf(pk);
-                            await shinyHunter.ClearSingleFromCache(index, GlobalToken); // keep removing until we have a whole cache of matches
-                            shinyHunter.StashedShinies.RemoveAt(index);
-                            Invoke(() => StashList[index].Image = null);
-                            DisplayStashedShinies();
-                        }
-                        else if (!matchesFilter && cacheIsFull) // Does not match filter but the cache is full
-                        {
-                            if (action == ShinyFoundAction.StopAtFullCache) // Maybe something worth catching not being filtered for
+
+                            var shouldStop = false;
+                            var shouldSendEmbed = true;
+                            var stopMessage = string.Empty;
+
+                            if (matchesFilter && action == ShinyFoundAction.StopOnFound)
                             {
                                 shouldStop = true;
-                                stopMessage = matchingShinyFound
-                                    ? "A shiny matching your filter was found earlier in the hunt.\r\nYour shiny cache is now full!\r\nStopping warping to preserve filtered match."
-                                    : "No shiny matching your filter was found.\r\nYour shiny cache is now full!\r\nStopping warping.";
+                                stopMessage = $"A Shiny {(pk.PKM.IsAlpha ? "Alpha " : "")}matching the filter has been found after {currentWarps} attempts!\r\nStopping warping.\r\n\r\n{pk}\r\n";
                             }
-                            else if (action == ShinyFoundAction.CacheAndContinue && matchingShinyFound) // Most recent does not match filter but the cache is now full and a filter match was found at an earlier point
+                            else if (matchesFilter && action == ShinyFoundAction.ClearAndContinue)
+                            {
+                                if (programConfig.NotifyOnMatch)
+                                {
+                                    ShowShinyNotification(
+                                        $"We Found A Match after {currentWarps} attempts! Let's keep going to find more!\r\n\r\n{pk}\r\n",
+                                        "Found!"
+                                    );
+                                }
+                            }
+                            else if (matchesFilter && cacheIsFull && action != ShinyFoundAction.StopOnFound)
                             {
                                 shouldStop = true;
-                                stopMessage = "A shiny matching your filter was found earlier in the hunt.\r\nYour shiny cache is now full!\r\nStopping to preserve your matching shiny.";
+                                stopMessage = $"A Shiny {(pk.PKM.IsAlpha ? "Alpha " : "")}matching the filter has been found after {currentWarps} attempts and your stash is now full!\r\nStopping warping.\r\n\r\n{pk}\r\n";
                             }
-                            else // Cache is full but no match found. Keep going
+                            else if (!matchesFilter && action == ShinyFoundAction.ClearAndContinue)
                             {
-                                if (programConfig.NotifyOnNonMatch)
+                                shouldSendEmbed = false;
+                                int index = shinyHunter.StashedShinies.IndexOf(pk);
+                                if (index >= 0)
+                                {
+                                    await shinyHunter.ClearSingleFromCache(index, GlobalToken);
+                                    shinyHunter.StashedShinies.RemoveAt(index);
+                                    Invoke(() => StashList[index].Image = null);
+                                    DisplayStashedShinies();
+                                }
+                            }
+                            else if (!matchesFilter && cacheIsFull)
+                            {
+                                if (action == ShinyFoundAction.StopAtFullCache)
+                                {
+                                    shouldStop = true;
+                                    stopMessage = matchingShinyFound
+                                        ? "A shiny matching your filter was found earlier in the hunt.\r\nYour shiny cache is now full!\r\nStopping warping to preserve filtered match."
+                                        : "No shiny matching your filter was found.\r\nYour shiny cache is now full!\r\nStopping warping.";
+                                }
+                                else if (action == ShinyFoundAction.CacheAndContinue && matchingShinyFound)
+                                {
+                                    shouldStop = true;
+                                    stopMessage = "A shiny matching your filter was found earlier in the hunt.\r\nYour shiny cache is now full!\r\nStopping to preserve your matching shiny.";
+                                }
+                                else if (programConfig.NotifyOnNonMatch)
                                 {
                                     ShowShinyNotification(
                                         $"The following Shiny {(pk.PKM.IsAlpha ? "Alpha " : "")}has been found, but does not match your filter.\r\nYou may wish to remove it such that it doesn't occupy one of your shiny stash slots.\r\n\r\n{pk}\r\n",
@@ -1130,95 +1164,88 @@ namespace ZAShinyWarper
                                     );
                                 }
                             }
-                        }
-                        else if (!matchesFilter) // No match, still room in cache
-                        {
-                            if (programConfig.NotifyOnNonMatch)
+                            else if (!matchesFilter && programConfig.NotifyOnNonMatch)
                             {
                                 ShowShinyNotification(
                                     $"The following Shiny {(pk.PKM.IsAlpha ? "Alpha " : "")}has been found, but does not match your filter.\r\nYou may wish to remove it such that it doesn't occupy one of your shiny stash slots.\r\n\r\n{pk}\r\n",
                                     "Found something we don't want!"
                                 );
                             }
+
+                            if (shouldSendEmbed)
+                                await SendWebhook(pk.ToShowdownString(), pk.PKM);
+
+                            if (shouldStop)
+                            {
+                                await StopWarpingAsync(stopMessage);
+                                break;
+                            }
                         }
 
-                        if (shouldSendEmbed)
-                            await SendWebhook(pk.ToShowdownString(), pk.PKM);
-
-                        if (shouldStop)
+                        async Task StopWarpingAsync(string message)
                         {
-                            StopWarping(stopMessage);
+                            warping = false;
+                            await ConnectionWrapper.OpenMenu(GlobalToken);
+
+                            if (programConfig.NotifyOnCacheFull && cacheIsFull)
+                                ShowShinyNotification(message, "Cache Full!");
+                            else if (programConfig.NotifyOnMatch)
+                                ShowShinyNotification(message, "Found!");
+                        }
+
+                        void ShowShinyNotification(string message, string title)
+                        {
+                            BeginInvoke(() =>
+                            {
+                                MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            });
                         }
                     }
 
-                    // Helper methods
-                    async void StopWarping(string message)
-                    {
-                        warping = false;
-                        await ConnectionWrapper.OpenMenu(GlobalToken);
-                        await CleanUpBotAsync();
-
-                        Invoke(() => btnWarp.Text = "Start Warping");
-                        SetFiltersEnableState(true);
-
-                        if (programConfig.NotifyOnCacheFull && cacheIsFull)
-                        {
-                            ShowShinyNotification(message, "Cache Full!");
-                        }
-                        else if (programConfig.NotifyOnMatch)
-                        {
-                            ShowShinyNotification(message, "Found!");
-                        }
-                    }
-
-                    void ShowShinyNotification(string message, string title)
-                    {
-                        BeginInvoke(() =>
-                        {
-                            MessageBox.Show(message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        });
-                    }
-                }
-
-                foreach (var pos in positions)
-                {
-                    if (!warping)
-                        return;
-                    await ConnectionWrapper.SetPlayerPosition(pos.X, pos.Y, pos.Z, GlobalToken);
-                    await Task.Delay(1_000).ConfigureAwait(false); // fall out and load species
-                                                                   // handle falling out
-                    int tries = 25;
-                    for (; tries > 0; --tries)
+                    foreach (var pos in positions)
                     {
                         if (!warping)
                             break;
 
-                        // check for less than 0.02 difference to avoid float precision issues. We only care about Y here as X/Z may vary due to terrain
-                        var position = await ConnectionWrapper.GetPlayerPositionAsync(GlobalToken).ConfigureAwait(false);
-                        if (position.Y >= pos.Y - 0.02f && position.Y <= pos.Y + 0.02f)
+                        var warpResult = await ConnectionWrapper.WarpToPositionAsync(pos, () => warping, GlobalToken).ConfigureAwait(false);
+                        if (warpResult == WarpResult.Cancelled)
                             break;
-                        await ConnectionWrapper.SetPlayerPosition(pos.X, pos.Y + (tries > 20 ? 1 : 0), pos.Z, GlobalToken);
-                        await Task.Delay(1_200).ConfigureAwait(false);
+
+                        if (warpResult is WarpResult.ConnectionLost or WarpResult.Failed)
+                        {
+                            warping = false;
+                            BeginInvoke(() => MessageBox.Show("Warping has failed, please check the console!"));
+                            break;
+                        }
+
+                        if (pos.Flags.Contains("instant"))
+                            continue;
+
+                        if (pos.Flags.Contains("halfwait"))
+                            await Task.Delay(warpInterval / 2, GlobalToken).ConfigureAwait(false);
+                        else
+                            await Task.Delay(warpInterval, GlobalToken).ConfigureAwait(false);
                     }
-
-                    if (tries == 0) // failed to load
-                    {
-                        warping = false;
-                        await CleanUpBotAsync();
-                        Invoke(() => btnWarp.Text = "Start Warping");
-                        SetFiltersEnableState(true);
-                        BeginInvoke(() => MessageBox.Show($"Warping has failed, please check the console!"));
-                        break;
-                    }
-
-                    if (pos.Flags.Contains("instant"))
-                        continue;
-
-                    if (pos.Flags.Contains("halfwait"))
-                        await Task.Delay(warpInterval / 2).ConfigureAwait(false);
-                    else
-                        await Task.Delay(warpInterval).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected during shutdown
+            }
+            catch (Exception ex)
+            {
+                BeginInvoke(() => MessageBox.Show($"Error during warping: {ex.Message}", "Warp Error", MessageBoxButtons.OK, MessageBoxIcon.Error));
+            }
+            finally
+            {
+                warping = false;
+                if (!IsDisposed)
+                {
+                    ResetTimer();
+                    Invoke(() => btnWarp.Text = "Start Warping");
+                    SetFiltersEnableState(true);
+                }
+                await CleanUpBotAsync();
             }
         }
 
@@ -1589,67 +1616,48 @@ namespace ZAShinyWarper
                 return;
 
             int index = StashList.IndexOf(pb);
-            var shiny = shinyHunter.StashedShinies[index];
+            if (index < 0 || index >= shinyHunter.StashedShinies.Count)
+                return;
 
-            if (LocationParser.MainSpawnerCoordinates != null && LocationParser.MainSpawnerCoordinates.TryGetValue($"{shiny.LocationHash:X16}", out var location))
+            var shiny = shinyHunter.StashedShinies[index];
+            var hashKey = $"{shiny.LocationHash:X16}";
+
+            (Dictionary<string, Vector3>? Map, string Name, Vector3 Offset, float MaxDrop)[] mapLookups =
+            [
+                (LocationParser.MainSpawnerCoordinates, "Lumiose City Overworld", new Vector3 { X = 0.05f, Y = 0.5f, Z = 0.05f }, 1.0f),
+                (LocationParser.MainSewersSpawnerCoordinates, "The Sewers: Main Access", new Vector3 { X = 0f, Y = 0.5f, Z = 0f }, 1.0f),
+                (LocationParser.CanalSewersSpawnerCoordinates, "The Sewers: Canal Access", new Vector3 { X = 0f, Y = 0.5f, Z = 0f }, 1.0f),
+                (LocationParser.LysandreSpawnerCoordinates, "Lysandre Labs", new Vector3 { X = 0f, Y = 5f, Z = 0f }, 5.5f),
+            ];
+
+            foreach (var (map, mapName, offset, maxDrop) in mapLookups)
             {
-                var result = MessageBox.Show($"You must be on the \"Lumiose City Overworld\" to warp to this Shiny's location{Environment.NewLine}Click OK to proceed", "Map Required", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-                if (result == DialogResult.OK)
+                if (map != null && map.TryGetValue(hashKey, out var location))
                 {
-                    var adjusted = new Vector3 { X = location.X + .05f, Y = location.Y + .5f, Z = location.Z + .05f };
-                    await TeleportPlayer(adjusted, true);
-                }
-                else
-                {
+                    var result = MessageBox.Show(
+                        $"You must be in \"{mapName}\" to warp to this Shiny's location{Environment.NewLine}Click OK to proceed",
+                        "Map Required",
+                        MessageBoxButtons.OKCancel,
+                        MessageBoxIcon.Information);
+
+                    if (result != DialogResult.OK)
+                        return;
+
+                    var adjusted = new Vector3
+                    {
+                        X = location.X + offset.X,
+                        Y = location.Y + offset.Y,
+                        Z = location.Z + offset.Z
+                    };
+                    await TeleportPlayer(adjusted, true, maxDrop);
                     return;
                 }
             }
-            else if (LocationParser.MainSewersSpawnerCoordinates != null && LocationParser.MainSewersSpawnerCoordinates.TryGetValue($"{shiny.LocationHash:X16}", out location))
+
+            BeginInvoke(() =>
             {
-                var result = MessageBox.Show($"You must be in \"The Sewers: Main Access\" to warp to this Shiny's location{Environment.NewLine}Click OK to proceed", "Map Required", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-                if (result == DialogResult.OK)
-                {
-                    var adjusted = new Vector3 { X = location.X, Y = location.Y + .5f, Z = location.Z };
-                    await TeleportPlayer(adjusted, true);
-                }
-                else
-                {
-                    return;
-                }
-            }
-            else if (LocationParser.CanalSewersSpawnerCoordinates != null && LocationParser.CanalSewersSpawnerCoordinates.TryGetValue($"{shiny.LocationHash:X16}", out location))
-            {
-                var result = MessageBox.Show($"You must be in \"The Sewers: Canal Access\" to warp to this Shiny's location{Environment.NewLine}Click OK to proceed", "Map Required", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-                if (result == DialogResult.OK)
-                {
-                    var adjusted = new Vector3 { X = location.X, Y = location.Y + .5f, Z = location.Z };
-                    await TeleportPlayer(adjusted, true);
-                }
-                else
-                {
-                    return;
-                }
-            }
-            else if (LocationParser.LysandreSpawnerCoordinates != null && LocationParser.LysandreSpawnerCoordinates.TryGetValue($"{shiny.LocationHash:X16}", out location))
-            {
-                var result = MessageBox.Show($"You must be in \"Lysandre Labs\" to warp to this Shiny's location{Environment.NewLine}Click OK to proceed", "Map Required", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-                if (result == DialogResult.OK)
-                {
-                    var adjusted = new Vector3 { X = location.X, Y = location.Y + 5f, Z = location.Z };
-                    await TeleportPlayer(adjusted, true);
-                }
-                else
-                {
-                    return;
-                }
-            }
-            else
-            {
-                BeginInvoke(() =>
-                {
-                    MessageBox.Show($"Unable to determine spawn location", "Unable to find!", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                });
-            }
+                MessageBox.Show("Unable to determine spawn location", "Unable to find!", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            });
         }
 
         private void OnClickExportSets(object sender, EventArgs e)
@@ -1697,12 +1705,27 @@ namespace ZAShinyWarper
                 species += $"-{formName}";
             string imageUrl = $"https://raw.githubusercontent.com/Omni-KingZeno/Pokemon-Sprites/refs/heads/main/Shiny/{species.ToLower().Replace("é", "e")}.png";
 
+            int embedColor = pk.PersonalInfo.Color switch
+            {
+                0 => 0xE74C3C, // Red
+                1 => 0x3498DB, // Blue
+                2 => 0xF1C40F, // Yellow
+                3 => 0x2ECC71, // Green
+                4 => 0x2C3E50, // Black
+                5 => 0x8D6E63, // Brown
+                6 => 0x9B59B6, // Purple
+                7 => 0x95A5A6, // Gray
+                8 => 0xECF0F1, // White
+                9 => 0xFF69B4, // Pink
+                _ => 0xFFD700, // Gold
+            };
+
             var embed = new
             {
                 title = $"{(pk.IsAlpha ? "Alpha " : "")}Shiny {species} Found!",
                 description = showdownSet,
                 image = new { url = imageUrl.Trim() },
-                color = pk.PersonalInfo.Color
+                color = embedColor
             };
 
             var failedPosts = new List<string>();
@@ -1735,11 +1758,11 @@ namespace ZAShinyWarper
                         json = JsonSerializer.Serialize(payloadNoContent);
                     }
 
-                    var response = await httpClient.PostAsync(webhook.WebhookAddress.Trim(),
-                        new StringContent(json, Encoding.UTF8, "application/json"));
+                    using var content = new StringContent(json, Encoding.UTF8, "application/json");
+                    using var response = await httpClient.PostAsync(webhook.WebhookAddress.Trim(), content);
                     response.EnsureSuccessStatusCode();
                 }
-                catch (HttpRequestException ex)
+                catch (Exception ex)
                 {
                     failedPosts.Add($"{webhook.WebhookAddress}: {ex.Message}");
                 }
@@ -1809,7 +1832,7 @@ namespace ZAShinyWarper
 
         private void OnClickSettings(object sender, EventArgs e)
         {
-            var form = new SettingsForm(programConfig);
+            using var form = new SettingsForm(programConfig);
             CenterFormOnParent(form);
             if (form.ShowDialog() == DialogResult.OK)
             {
@@ -1819,29 +1842,29 @@ namespace ZAShinyWarper
 
         private void SetupListBox()
         {
-            ContextMenuStrip contextMenu = new();
+            coordsContextMenu = new();
 
             ToolStripMenuItem copyItem = new("Copy");
             copyItem.Click += CopyLineItem;
-            contextMenu.Items.Add(copyItem);
+            coordsContextMenu.Items.Add(copyItem);
 
             ToolStripMenuItem pasteAboveItem = new("Insert Above");
             pasteAboveItem.Click += PasteAboveItem;
-            contextMenu.Items.Add(pasteAboveItem);
+            coordsContextMenu.Items.Add(pasteAboveItem);
 
             ToolStripMenuItem pasteBelowItem = new("Insert Below");
             pasteBelowItem.Click += PasteBelowItem;
-            contextMenu.Items.Add(pasteBelowItem);
+            coordsContextMenu.Items.Add(pasteBelowItem);
 
-            lBCoords.ContextMenuStrip = contextMenu;
+            lBCoords.ContextMenuStrip = coordsContextMenu;
             lBCoords.MouseDown += CoordsRightClick;
         }
 
         private void CopyLineItem(object? sender, EventArgs e)
         {
-            if (lBCoords.SelectedItem != null)
+            string? lineToCopy = lBCoords.SelectedItem?.ToString();
+            if (!string.IsNullOrEmpty(lineToCopy))
             {
-                string? lineToCopy = lBCoords.SelectedItem.ToString();
                 Clipboard.SetText(lineToCopy);
             }
         }
@@ -1855,8 +1878,7 @@ namespace ZAShinyWarper
                     string clipboardText = Clipboard.GetText().Trim();
                     Vector3 vector = Vector3.FromString(clipboardText);
 
-                    int insertIndex = lBCoords.SelectedIndex;
-                    Invoke(() => lBCoords.Items.Insert(insertIndex, vector));
+                    int insertIndex = lBCoords.SelectedIndex >= 0 ? lBCoords.SelectedIndex : 0;
                     positions.Insert(insertIndex, vector);
                     SaveAllAndUpdateUI();
                     Invoke(() => lBCoords.SelectedIndex = insertIndex);
@@ -1883,9 +1905,8 @@ namespace ZAShinyWarper
                     string clipboardText = Clipboard.GetText().Trim();
                     Vector3 vector = Vector3.FromString(clipboardText);
 
-                    int insertIndex = lBCoords.SelectedIndex;
-                    Invoke(() => lBCoords.Items.Insert(insertIndex + 1, vector));
-                    positions.Insert(insertIndex + 1, vector);
+                    int insertIndex = lBCoords.SelectedIndex >= 0 ? lBCoords.SelectedIndex + 1 : positions.Count;
+                    positions.Insert(insertIndex, vector);
                     SaveAllAndUpdateUI();
                     Invoke(() => lBCoords.SelectedIndex = insertIndex);
                 }
@@ -1924,13 +1945,17 @@ namespace ZAShinyWarper
                     btnMonitoring.Text = "Start Monitoring";
                     btnWarp.Enabled = true;
                     _monitoringCts?.Cancel();
+                    _monitoringCts?.Dispose();
+                    _monitoringCts = null;
                 }
                 else
                 {
+                    _monitoringCts?.Cancel();
+                    _monitoringCts?.Dispose();
                     monitoring = true;
                     btnWarp.Enabled = false;
                     btnMonitoring.Text = "Monitoring. Click to end";
-                    _monitoringCts = new CancellationTokenSource();
+                    _monitoringCts = CancellationTokenSource.CreateLinkedTokenSource(GlobalToken);
                     _ = MonitorStash(_monitoringCts.Token);
                 }
             });
@@ -1942,8 +1967,11 @@ namespace ZAShinyWarper
             {
                 try
                 {
+                    if (ConnectionWrapper is not { Connected: true })
+                        break;
+
                     // Refresh stashed shinies
-                    var newFound = await shinyHunter.LoadStashedShinies(GlobalToken);
+                    var newFound = await shinyHunter.LoadStashedShinies(token);
                     if (newFound)
                     {
                         DisplayStashedShinies();
@@ -1990,7 +2018,7 @@ namespace ZAShinyWarper
 
         public override readonly string ToString()
         {
-            return $"{X},{Y},{Z};{string.Join(',', Flags)}";
+            return FormattableString.Invariant($"{X},{Y},{Z};{string.Join(',', Flags)}");
         }
 
         public static Vector3 FromString(string s)
@@ -1999,18 +2027,14 @@ namespace ZAShinyWarper
             var spl = prePostFlags[0].Split(',');
             Vector3 v = new()
             {
-                X = float.Parse(spl[0]),
-                Y = float.Parse(spl[1]),
-                Z = float.Parse(spl[2])
+                X = float.Parse(spl[0], CultureInfo.InvariantCulture),
+                Y = float.Parse(spl[1], CultureInfo.InvariantCulture),
+                Z = float.Parse(spl[2], CultureInfo.InvariantCulture)
             };
 
             if (prePostFlags.Length > 1)
             {
-                var nFlags = new List<string>();
-                spl = prePostFlags[1].Split(',');
-                foreach (var str in spl)
-                    nFlags.Add(str);
-                v.Flags = [.. nFlags];
+                v.Flags = prePostFlags[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             }
 
             return v;

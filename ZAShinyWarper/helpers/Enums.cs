@@ -17,14 +17,13 @@
     public enum Weather
     {
         None = -1,
-        Clear = 0,
-        Overcast = 1,
+        Sunny = 0,
+        Cloudy = 1,
         Rain = 2,
-        StrongWinds = 3,
-        Windy = 5,
-        MildWinds = 7,
-        Fog = 8,
-        IntenseSun = 9,
+        Storm = 3,
+        Mist = 8,
+        ClearSunny = 9,
+        Rainbow = 10,
     }
 
     public enum TimeOfDay

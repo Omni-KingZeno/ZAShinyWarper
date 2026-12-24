@@ -27,9 +27,6 @@ namespace ZAShinyWarper.Hunting
         public IList<StashedShiny<T>> StashedShinies { get; private set; } = [];
         public IList<StashedShiny<T>> DifferentShinies { get; private set; } = [];
 
-        // Event for errors instead of MessageBox
-        public event EventHandler<string>? Error;
-
         public void Initialize(ConnectionWrapper wrapper)
         {
             connectionWrapper = wrapper;
@@ -86,6 +83,9 @@ namespace ZAShinyWarper.Hunting
 
                 if (weather != Weather.None)
                 {
+                    if (connectionWrapper is null || !connectionWrapper.Connected)
+                        return;
+
                     var weatherBytes = BitConverter.GetBytes((uint)weather);
                     await connectionWrapper.SetCurrentWeather(weatherBytes, token).ConfigureAwait(false);
 
@@ -111,6 +111,9 @@ namespace ZAShinyWarper.Hunting
 
                 if (time != TimeOfDay.None)
                 {
+                    if (connectionWrapper is null || !connectionWrapper.Connected)
+                        return;
+
                     var timeBytes = BitConverter.GetBytes((float)time);
                     await connectionWrapper.SetCurrentTime(timeBytes, token).ConfigureAwait(false);
 
@@ -177,7 +180,8 @@ namespace ZAShinyWarper.Hunting
                         var stashed = new StashedShiny<T>(pk, hash);
                         StashedShinies.Add(stashed);
                         var fileName = Path.Combine(STASH_FOLDER, pk.FileName);
-                        File.WriteAllBytes(fileName, pk.DecryptedPartyData);
+                        if (!File.Exists(fileName))
+                            File.WriteAllBytes(fileName, pk.DecryptedPartyData);
                     }
                 }
                 catch (Exception ex)
@@ -232,7 +236,7 @@ namespace ZAShinyWarper.Hunting
             }
             catch (Exception ex)
             {
-                Error?.Invoke(this, $"Failed to remove the shiny from stash. Please check your connection to the Switch.\n\nError: {ex.Message}");
+                Debug.WriteLine($"Failed to remove the shiny from stash: {ex.Message}");
                 throw;
             }
         }
@@ -258,7 +262,7 @@ namespace ZAShinyWarper.Hunting
             }
             catch (Exception ex)
             {
-                Error?.Invoke(this, $"Failed to clear stash. Please check your connection to the Switch.\n\nError: {ex.Message}");
+                Debug.WriteLine($"Failed to clear stash: {ex.Message}");
                 throw;
             }
         }
@@ -324,6 +328,9 @@ namespace ZAShinyWarper.Hunting
             {
                 try
                 {
+                    if (connectionWrapper is null || !connectionWrapper.Connected)
+                        break;
+
                     var targetWeather = _lockedWeather.Value;
                     var currentWeatherBytes = await connectionWrapper.GetCurrentWeather(token).ConfigureAwait(false);
                     var currentWeather = (Weather)BitConverter.ToUInt32(currentWeatherBytes, 0);
@@ -355,6 +362,9 @@ namespace ZAShinyWarper.Hunting
             {
                 try
                 {
+                    if (connectionWrapper is null || !connectionWrapper.Connected)
+                        break;
+
                     var targetTime = (float)_lockedTime.Value;
                     var currentTimeBytes = await connectionWrapper.GetCurrentTime(token).ConfigureAwait(false);
                     var currentTime = BitConverter.ToSingle(currentTimeBytes, 0);

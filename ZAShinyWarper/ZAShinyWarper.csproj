@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net9.0-windows</TargetFramework>
     <OutputType>WinExe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
     <RootNamespace>ZAShinyWarper</RootNamespace>
     <AssemblyName>ZAShinyWarper</AssemblyName>
     <LangVersion>13</LangVersion>
@@ -25,7 +26,6 @@
   
   <ItemGroup>
     <PackageReference Include="LibUsbDotNet" Version="2.2.75" />
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="NLog" Version="5.4.0" />
     <PackageReference Include="PKHeX.Core" Version="25.11.30" />
     <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.1.2" />

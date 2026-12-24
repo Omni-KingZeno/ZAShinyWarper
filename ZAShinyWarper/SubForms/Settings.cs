@@ -1,6 +1,5 @@
 ﻿using System.Net.Http.Json;
 using System.Reflection;
-using System.Text.Json;
 using PKHeX.Core;
 using SysBot.Base;
 
@@ -8,6 +7,7 @@ namespace ZAShinyWarper
 {
     public partial class SettingsForm : Form
     {
+        private static readonly HttpClient httpClient = new();
         private readonly ProgramConfig _config;
 
         public SettingsForm(ProgramConfig config)
@@ -76,7 +76,8 @@ namespace ZAShinyWarper
             {
                 _config.UsbPort = port;
             }
-            _config.Protocol = (SwitchProtocol)cBProtocol.SelectedItem!;
+            if (cBProtocol.SelectedItem is SwitchProtocol protocol)
+                _config.Protocol = protocol;
             _config.NotifyOnMatch = cBMatchNotify.Checked;
             _config.NotifyOnNonMatch = cBFilterNonMatch.Checked;
             _config.NotifyOnCacheFull = cBFullCache.Checked;
@@ -112,28 +113,29 @@ namespace ZAShinyWarper
             Close();
         }
 
-        private void OnClickTest(object sender, EventArgs e)
+        private async void OnClickTest(object sender, EventArgs e)
         {
             if (dGWebhookSettings.CurrentRow != null && dGWebhookSettings.CurrentRow.Index >= 0)
             {
-                string webhookAddr = dGWebhookSettings.CurrentRow.Cells["webhookAddress"].Value?.ToString() ?? "";
-                string message = dGWebhookSettings.CurrentRow.Cells["messageContents"].Value?.ToString() ?? "";
-                if (string.IsNullOrWhiteSpace(webhookAddr))
+                string webhookAddr = dGWebhookSettings.CurrentRow.Cells["webhookColumn"].Value?.ToString() ?? "";
+                string message = dGWebhookSettings.CurrentRow.Cells["messageColumn"].Value?.ToString() ?? "";
+                if (string.IsNullOrWhiteSpace(webhookAddr) || !Uri.TryCreate(webhookAddr.Trim(), UriKind.Absolute, out var uri))
                 {
                     MessageBox.Show("Please enter a valid webhook address to test.", "Invalid Webhook", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+
+                btnTest.Enabled = false;
                 try
                 {
                     var pk = LoadPA9();
-                    using HttpClient client = new();
-                    string imageUrl = $"https://raw.githubusercontent.com/Omni-KingZeno/Pokemon-Sprites/refs/heads/main/Shiny/zygarde-10.png";
+                    const string imageUrl = "https://raw.githubusercontent.com/Omni-KingZeno/Pokemon-Sprites/refs/heads/main/Shiny/zygarde-10.png";
 
                     var embed = new
                     {
-                        title = $"Shiny Alpha Zygarde Found!?!?",
+                        title = "Shiny Alpha Zygarde Found!?!?",
                         description = ShowdownParsing.GetShowdownText(pk),
-                        image = new { url = imageUrl.Trim() },
+                        image = new { url = imageUrl },
                         footer = new
                         {
                             text = "This is only a test",
@@ -144,10 +146,8 @@ namespace ZAShinyWarper
                         content = message,
                         embeds = new[] { embed }
                     };
-                    var json = JsonSerializer.Serialize(payload);
 
-
-                    var response = client.PostAsJsonAsync(webhookAddr, payload).Result;
+                    using var response = await httpClient.PostAsJsonAsync(uri, payload);
                     if (response.IsSuccessStatusCode)
                     {
                         MessageBox.Show("Test webhook sent successfully!", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -160,6 +160,10 @@ namespace ZAShinyWarper
                 catch (Exception ex)
                 {
                     MessageBox.Show($"An error occurred while sending the test webhook:\n{ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                finally
+                {
+                    btnTest.Enabled = true;
                 }
             }
         }

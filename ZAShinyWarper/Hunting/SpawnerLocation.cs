@@ -1,11 +1,14 @@
-﻿using System.Reflection;
+﻿using System.Globalization;
+using System.Reflection;
+using System.Text.Json;
 using System.Text.RegularExpressions;
-using Newtonsoft.Json;
 
 namespace ZAShinyWarper;
 
-public class LocationParser
+public partial class LocationParser
 {
+    [GeneratedRegex(@"V3f\(([-\d., ]+)\)")]
+    private static partial Regex VectorRegex();
     public static readonly Dictionary<string, Vector3>? LysandreSpawnerCoordinates = ParseLocationData(GetEmbeddedResource("SpawnerLocations.LysandreLabs.json") ?? "[]");
     public static readonly Dictionary<string, Vector3>? MainSpawnerCoordinates = ParseLocationData(GetEmbeddedResource("SpawnerLocations.Main.json") ?? "[]");
     public static readonly Dictionary<string, Vector3>? MainSewersSpawnerCoordinates = ParseLocationData(GetEmbeddedResource("SpawnerLocations.MainSewers.json") ?? "[]");
@@ -39,11 +42,11 @@ public class LocationParser
     {
         try
         {
-            var locationStrings = JsonConvert.DeserializeObject<List<string>>(json);
+            var locationStrings = JsonSerializer.Deserialize<List<string>>(json);
             if (locationStrings == null) return null;
 
             var coordinates = new Dictionary<string, Vector3>();
-            var regex = new Regex(@"V3f\(([-\d., ]+)\)");
+            var regex = VectorRegex();
 
             foreach (var entry in locationStrings)
             {
@@ -58,9 +61,9 @@ public class LocationParser
                     var coordParts = match.Groups[1].Value.Split(',');
                     if (coordParts.Length == 3)
                     {
-                        var x = float.Parse(coordParts[0].Trim());
-                        var y = float.Parse(coordParts[1].Trim());
-                        var z = float.Parse(coordParts[2].Trim());
+                        var x = float.Parse(coordParts[0].Trim(), CultureInfo.InvariantCulture);
+                        var y = float.Parse(coordParts[1].Trim(), CultureInfo.InvariantCulture);
+                        var z = float.Parse(coordParts[2].Trim(), CultureInfo.InvariantCulture);
 
                         coordinates[hash] = new Vector3 { X = x, Y = y, Z = z };
                     }

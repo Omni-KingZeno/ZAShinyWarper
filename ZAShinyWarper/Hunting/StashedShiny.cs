@@ -29,11 +29,14 @@ namespace ZAShinyWarper.Hunting
         public override string ToString() => $"Location hash: {LocationHash:X16}\r\n{GetRollsInfo()}\r\n" + ShowdownWithScale() + "\r\n";
         public string ToShowdownString() => ShowdownParsing.GetShowdownText(PKM);
         public string ShowdownWithScale()
-        {  var showdownText = ShowdownParsing.GetShowdownText(PKM);
-            var lines = showdownText.Split('\n');
-            var linesList = lines.ToList();
-            var pk = PKM as PA9;
-            linesList.Insert(4, $"Size: {PokeSizeUtil.GetSizeRating(pk!.Scale)} ({pk.Scale})");
+        {
+            var showdownText = ShowdownParsing.GetShowdownText(PKM);
+            var linesList = showdownText.Split('\n').ToList();
+            if (PKM is IScaledSize3 pks)
+            {
+                int insertIndex = Math.Min(4, linesList.Count);
+                linesList.Insert(insertIndex, $"Size: {PokeSizeUtil.GetSizeRating(pks.Scale)} ({pks.Scale})");
+            }
 
             return string.Join("\n", linesList);
         }
