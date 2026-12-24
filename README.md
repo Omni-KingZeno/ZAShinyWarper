@@ -1,6 +1,8 @@
 # ZA Shiny Warper
 For warping or shiny hunting with your character in Pokemon Legends: Z-A.
 
+[<img src="https://canary.discordapp.com/api/guilds/1581074858270523495/widget.png?style=banner2">](https://discord.gg/56cWRKEAX3)
+
 Requires a hacked Switch console running either [sys-botbase](https://github.com/olliz0r/sys-botbase/releases) or [usb-botbase](https://github.com/Koi-3088/USB-Botbase/releases).
 
 ![Main window](ZAShinyWarper_Window.png?raw=true "The program itself")
@@ -11,7 +13,7 @@ Requires a hacked Switch console running either [sys-botbase](https://github.com
 1) Ensure you have sys-botbase or an equivalent installed on your Switch running atmosphere, then create a save backup using something like JKSV.
 2) Open the program and connect to your console. You'll see all your "stashed" shinies.
 3) Find one or more nearby Pokemon spawn locations, for each one press "Set Pos", move away from it a little, then press "Restore Pos" to verify that it is a stable position.
-4) Set a final position nearby that is considered "safe" with little to no spawns, where you can easily save, and do the same. You want to be far enough away that the Pokémon has despawned.
+4) Set a final position nearby that is considered "safe" with little to no spawns, where you can easily save, and do the same. You want to be far enough away that the PokÃ©mon has despawned.
 5) Optionally set any filters for the shiny Pokemon you want.
 6) Press "Begin Warping"
 
@@ -23,7 +25,7 @@ All shiny Pokemon from your stash are saved in their incomplete "wild" format in
 ## Features & Enhancements
 
 ### Shiny Detection & Management
-- **Automatic Shiny Detection** - Continuously monitors and identifies shiny Pokémon in the game
+- **Automatic Shiny Detection** - Continuously monitors and identifies shiny PokÃ©mon in the game
 - **Stashed Shiny Display System** - Disaplys all shinies currently found in your cache
   - View detailed information on hover of each shiny in your stash
   - Right-click individual entries to remove from stash: "Clear from Stash"
@@ -34,8 +36,8 @@ All shiny Pokemon from your stash are saved in their incomplete "wild" format in
   - **Clear Cache and Continue** - Clears all non-filter matches from the cache as they're found, keeping only filter matches until cache is full
 
 ### Filtering System
-- **Species Filtering** - Target specific Pokémon or choose `Any` to cache all found shiny Pokémon
-- **Alpha Filtering** - Filter for Alpha Pokémon (all Alphas are 255, but not all 255s are Alphas)
+- **Species Filtering** - Target specific PokÃ©mon or choose `Any` to cache all found shiny PokÃ©mon
+- **Alpha Filtering** - Filter for Alpha PokÃ©mon (all Alphas are 255, but not all 255s are Alphas)
 - **IV Filtering** - Fiter based on 3 values: Any, Perfect, and Zero
 - **Size Filtering** - Search for specific size ranges based on miminum and maximum scale
 - **Reset Filters Button** - Quickly restore all filters to default settings
@@ -43,7 +45,7 @@ All shiny Pokemon from your stash are saved in their incomplete "wild" format in
 ### Discord Webhook Integration
 - **Multiple Webhook Support** - Configure and use multiple Discord webhooks simultaneously
 - **Embed Messages** - Sends detailed shiny information including:
-  - Pokémon sprite images
+  - PokÃ©mon sprite images
   - Species name and form
   - Stats and characteristics
 - **Webhook Settings Panel** - Dedicated UI for managing webhook configurations
@@ -98,4 +100,4 @@ Original Rundown video: https://youtu.be/eKydGGQbS_0
 
 ---
 
-*This bot is designed for use with Pokémon Legends: Z-A for research and quality-of-life purposes.*
+*This bot is designed for use with PokÃ©mon Legends: Z-A for research and quality-of-life purposes.*
