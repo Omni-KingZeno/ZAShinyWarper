@@ -56,7 +56,7 @@ jobs:
       shell: pwsh
       run: |
         $nugetver = (Get-ChildItem "$env:USERPROFILE/.nuget/packages/pkhex.core" | Sort-Object -Property LastWriteTime -Descending)[0].Name
-        Copy-Item "${{ github.workspace }}\pkhex\PKHeX.Core\bin\Any CPU\Release\net9.0\PKHeX.Core.dll" "$env:USERPROFILE\.nuget\packages\pkhex.core\$nugetver\lib\net9.0"
+        Copy-Item "${{ github.workspace }}\pkhex\PKHeX.Core\bin\Any CPU\Release\net10.0\PKHeX.Core.dll" "$env:USERPROFILE\.nuget\packages\pkhex.core\$nugetver\lib\net10.0"
     
     - name: Build application
       run: >
@@ -68,13 +68,13 @@ jobs:
         /p:IncludeAllContentForSelfExtract=true
         /p:PublishTrimmed=false
         /p:DebugType=portable
-        /p:OutputPath=bin\Release\net9.0-windows\
+        /p:OutputPath=bin\Release\net10.0-windows\
     
     - name: Prepare artifacts
       shell: pwsh
       run: |
         New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\bin"
-        Copy-Item "${{ github.workspace }}\ZAShinyWarper\bin\Release\net9.0-windows\publish\ZAShinyWarper.exe" `
+        Copy-Item "${{ github.workspace }}\ZAShinyWarper\bin\Release\net10.0-windows\publish\ZAShinyWarper.exe" `
           -Destination "${{ github.workspace }}\bin\" -Force
     
     - name: Create ZIP archive

@@ -181,7 +181,11 @@ namespace ZAShinyWarper.Hunting
                         StashedShinies.Add(stashed);
                         var fileName = Path.Combine(STASH_FOLDER, pk.FileName);
                         if (!File.Exists(fileName))
-                            File.WriteAllBytes(fileName, pk.DecryptedPartyData);
+                        {
+                            var data = new byte[pk.SIZE_PARTY];
+                            pk.WriteDecryptedDataParty(data);
+                            File.WriteAllBytes(fileName, data);
+                        }
                     }
                 }
                 catch (Exception ex)
