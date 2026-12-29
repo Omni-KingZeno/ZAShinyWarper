@@ -1,7 +1,12 @@
 # ZA Shiny Warper
-For warping or shiny hunting with your character in Pokemon Legends: Z-A.
+![License](https://img.shields.io/badge/License-AGPLv3-blue.svg)
+![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/Omni-KingZeno/ZAShinyWarper/total)
+
+## Support Server
 
 [<img src="https://canary.discordapp.com/api/guilds/1581074858270523495/widget.png?style=banner2">](https://discord.gg/56cWRKEAX3)
+
+## About 
 
 Requires a hacked Switch console running either [sys-botbase](https://github.com/olliz0r/sys-botbase/releases) or [usb-botbase](https://github.com/Koi-3088/USB-Botbase/releases).
 
